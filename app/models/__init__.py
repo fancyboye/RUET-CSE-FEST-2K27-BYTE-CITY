@@ -1,6 +1,6 @@
 """Shared data contracts and interfaces for Night Watch."""
 
-from app.models.interfaces import (
+from app.models.schemas import (
     ALLOWED_OPERATORS,
     DECISIONS,
     EVENT_TYPES,

@@ -18,7 +18,7 @@ import threading
 from typing import Any, Callable, Mapping, Optional
 
 from app.event_processor.features import FactResolver, get_nested
-from app.models.interfaces import (
+from app.models.schemas import (
     EVENT_TYPES,
     MONEY_IN_TYPES,
     MONEY_OUT_TYPES,

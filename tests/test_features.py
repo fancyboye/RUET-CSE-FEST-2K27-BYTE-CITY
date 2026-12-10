@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.event_processor.features import FEATURE_SPECS, FactResolver
-from app.models.interfaces import SessionStateSnapshot
+from app.models.schemas import SessionStateSnapshot
 from app.rule_engine.compiler import clear_cache, compile_ruleset
 from app.rule_engine.evaluator import evaluate
 from tests.test_rules import make_hand_compiled_r2
@@ -516,7 +516,7 @@ class TestFeatureWindowsAndAggregations(unittest.TestCase):
 class TestCoordinatedWrapperFunctions(unittest.TestCase):
     def test_all_section_cde_functions_callable_and_consistent(self) -> None:
         from app.event_processor import features as fmod
-        from app.event_processor.processor import add_event_to_history, clear_session_history
+        from app.event_processor.history import add_event_to_history, clear_session_history
 
         clear_session_history()
         ev = _night0_seq6_event()

@@ -28,7 +28,7 @@ from app.event_processor.features import (
     EVENT_FIELD_KEYWORDS,
     FEATURE_SPECS,
 )
-from app.models.interfaces import (
+from app.models.schemas import (
     ALLOWED_OPERATORS,
     DECISIONS,
     RULE_REASONS,

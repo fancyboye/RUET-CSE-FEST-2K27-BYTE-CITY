@@ -23,8 +23,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from app.event_processor.processor import process_event
-from app.models.interfaces import CompilationError
+from app.event_processor.history import process_event
+from app.models.schemas import CompilationError
 
 DEFAULT_GAP_TIMEOUT_MS = 1500
 
