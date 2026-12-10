@@ -2,6 +2,8 @@
 
 Real-time fraud rule engine API for Mission 01 (**Night Watch**).
 
+Link: https://ruet-cse-fest-2k27-byte-city.onrender.com/
+
 ## Project Structure
 
 ```text
@@ -60,4 +62,5 @@ python -m unittest discover -s tests -v
 ## Tech Stack & AI Tools Used
 
 - **Runtime & Frameworks:** Python 3.11, FastAPI, Uvicorn, Pydantic, Requests
-- **AI Models / Assistants:** Configured LLM API for natural-English rule compilation; Antigravity AI coding assistant used during development.
+- **AI Models / Assistants:** Used Gemini 4 Neon, Opus 5.5 for writing code
+Claude 5.5 Sonnet, GPT 5.6 for prompt generation
