@@ -42,6 +42,7 @@ def _get_known_keywords() -> frozenset[str]:
     return ALL_KNOWN_KEYWORDS
 
 DEFAULT_BUDGET_SECONDS = 5.0
+MIN_RETRY_REMAINING_SECONDS = 1.5
 MAX_NESTING_DEPTH = 5
 
 _CACHE_LOCK = threading.Lock()
@@ -337,21 +338,47 @@ def call_llm(
 
         model_name = model or DEFAULT_GEMINI_MODEL
         client = genai.Client(api_key=api_key)
-        response_format: dict[str, Any] = {
+        base_format: dict[str, Any] = {
             "type": "text",
             "mime_type": "application/json",
         }
+        t_start = time.monotonic()
         if json_schema is not None:
-            response_format["schema"] = json_schema
-        interaction = client.interactions.create(
-            model=model_name,
-            input=prompt,
-            system_instruction=system_prompt,
-            generation_config={"temperature": 0},
-            response_format=response_format,
-            store=False,
-            timeout=timeout,
-        )
+            schema_format = {**base_format, "schema": json_schema}
+            try:
+                interaction = client.interactions.create(
+                    model=model_name,
+                    input=prompt,
+                    system_instruction=system_prompt,
+                    generation_config={"temperature": 0},
+                    response_format=schema_format,
+                    store=False,
+                    timeout=timeout,
+                )
+            except Exception:
+                # Fallback to plain JSON mode if the API rejects recursive $defs/$ref schema
+                rem = timeout - (time.monotonic() - t_start)
+                if rem < 0.5:
+                    raise
+                interaction = client.interactions.create(
+                    model=model_name,
+                    input=prompt,
+                    system_instruction=system_prompt,
+                    generation_config={"temperature": 0},
+                    response_format=base_format,
+                    store=False,
+                    timeout=rem,
+                )
+        else:
+            interaction = client.interactions.create(
+                model=model_name,
+                input=prompt,
+                system_instruction=system_prompt,
+                generation_config={"temperature": 0},
+                response_format=base_format,
+                store=False,
+                timeout=timeout,
+            )
         if not interaction.output_text:
             raise RuntimeError("Gemini returned empty output_text")
         return str(interaction.output_text)
@@ -598,34 +625,57 @@ _RAIL_MAP: dict[str, str] = {
 }
 
 
+def _strip_quoted_literals(text: str) -> str:
+    """Replace double-quoted string literals with empty quotes so regexes ignore literal values."""
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+
+
 def _parse_outcome_and_stop(text: str) -> tuple[dict[str, Any], bool]:
-    low = text.lower()
+    low = _strip_quoted_literals(text).lower()
     # Stop flag (always said per §1.7, supports straight and curly apostrophes)
-    if re.search(r"\b(?:don['’]t|do not)\s+check\s+any\s+further\s+rules\b", low):
+    has_stop_true = bool(re.search(r"\b(?:don['’]t|do not)\s+check\s+any\s+further\s+rules\b", low))
+    has_stop_false = bool(re.search(r"\bkeep\s+checking\s+the\s+rest\b", low))
+    if has_stop_true and not has_stop_false:
         stop = True
-    elif re.search(r"\bkeep\s+checking\s+the\s+rest\b", low):
+    elif has_stop_false and not has_stop_true:
         stop = False
     else:
-        raise ValueError("Could not determine stop flag in rule text")
+        raise ValueError("Could not unambiguously determine stop flag in rule text")
 
-    # Decision (approve / hold / decline)
-    if re.search(r"\bdecline\s+it\b|\bdecline\b", low):
-        decision = "DECLINE"
-    elif re.search(r"\bhold\s+it\b|\bhold\b", low):
-        decision = "HOLD"
-    elif re.search(r"\bapprove\s+it\b|\bapprove\b", low):
-        decision = "APPROVE"
+    # Decision (prefer exact §1.7 "<decision> it" phrases; require unambiguous single match)
+    exact_decisions = [
+        dec
+        for pat, dec in (
+            (r"\bdecline\s+it\b", "DECLINE"),
+            (r"\bhold\s+it\b", "HOLD"),
+            (r"\bapprove\s+it\b", "APPROVE"),
+        )
+        if re.search(pat, low)
+    ]
+    if len(exact_decisions) == 1:
+        decision = exact_decisions[0]
+    elif len(exact_decisions) > 1:
+        raise ValueError("Ambiguous decision in rule text")
     else:
-        raise ValueError("Could not determine decision in rule text")
+        bare_decisions = [
+            dec
+            for pat, dec in (
+                (r"\bdecline\b", "DECLINE"),
+                (r"\bhold\b", "HOLD"),
+                (r"\bapprove\b", "APPROVE"),
+            )
+            if re.search(pat, low)
+        ]
+        if len(bare_decisions) == 1:
+            decision = bare_decisions[0]
+        else:
+            raise ValueError("Could not unambiguously determine decision in rule text")
 
-    # Reason
-    reason: Optional[str] = None
-    for pat, code in _REASON_PATTERNS:
-        if re.search(pat, low):
-            reason = code
-            break
-    if reason is None:
-        raise ValueError("Could not determine fraud reason in rule text")
+    # Reason (require unambiguous single match)
+    matched_reasons = [code for pat, code in _REASON_PATTERNS if re.search(pat, low)]
+    if len(matched_reasons) != 1:
+        raise ValueError("Could not unambiguously determine fraud reason in rule text")
+    reason = matched_reasons[0]
 
     freeze = decision == "DECLINE" and bool(re.search(r"\bfreeze\s+the\s+account\b", low))
     return {"decision": decision, "reason": reason, "freeze": freeze}, stop
@@ -960,31 +1010,55 @@ def _apply_regex_outcome_overrides(text: str, payload: dict[str, Any]) -> dict[s
     return merged
 
 
-def _compile_single_rule_text(text: str) -> dict[str, Any]:
-    """Compile a single rule text via cache -> LLM (with 1x validation retry) -> deterministic fallback."""
+def _invoke_llm(prompt: str, *, timeout: float) -> str:
+    """Invoke call_llm with timeout when supported (preserving 1-arg test stubs)."""
+    try:
+        return call_llm(prompt, timeout=timeout)
+    except TypeError as exc:
+        if "timeout" in str(exc):
+            return call_llm(prompt)
+        raise
+
+
+def _compile_single_rule_text(
+    text: str,
+    *,
+    deadline: Optional[float] = None,
+) -> dict[str, Any]:
+    """Compile a single rule text via cache -> LLM (with budget-aware retry) -> deterministic fallback."""
     key = _text_hash(text)
     with _CACHE_LOCK:
         cached = _RULE_CACHE.get(key)
         if cached is not None:
             return cached
 
+    if deadline is None:
+        deadline = time.monotonic() + DEFAULT_BUDGET_SECONDS
+
     llm_error: Optional[Exception] = None
     prompt = f"Compile this Night Watch rule into JSON:\n\n{text}"
     for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if attempt > 0 and remaining < MIN_RETRY_REMAINING_SECONDS:
+            break
+        if remaining <= 0.1:
+            llm_error = TimeoutError("Compile deadline exhausted before LLM call")
+            break
+        attempt_timeout = min(4.5, max(0.2, remaining))
         try:
             call_prompt = (
                 prompt
                 if attempt == 0
                 else f"{prompt}\n\nPrevious attempt failed validation: {llm_error}\nFix and return valid JSON."
             )
-            raw = call_llm(call_prompt)
+            raw = _invoke_llm(call_prompt, timeout=attempt_timeout)
             payload = _extract_json_object(raw)
             payload = _apply_regex_outcome_overrides(text, payload)
             validated = validate_compiled_payload(payload)
             with _CACHE_LOCK:
                 _RULE_CACHE[key] = validated
             return validated
-        except Exception as exc:  # noqa: BLE001 - retry once then fall back deterministically
+        except Exception as exc:  # noqa: BLE001 - retry once if budget permits, then fall back
             llm_error = exc
             if isinstance(exc, RuntimeError) and "is not set" in str(exc):
                 break
@@ -1062,7 +1136,7 @@ def compile_ruleset(
         pool = ThreadPoolExecutor(max_workers=max_workers)
         try:
             futures = {
-                pool.submit(_compile_single_rule_text, str(r["text"])): (idx, r)
+                pool.submit(_compile_single_rule_text, str(r["text"]), deadline=deadline): (idx, r)
                 for idx, r in uncached
             }
 
