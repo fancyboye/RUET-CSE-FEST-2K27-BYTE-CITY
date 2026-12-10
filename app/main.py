@@ -1,4 +1,10 @@
-"""Application entrypoint for Night Watch (Member 1 — Backend & API)."""
+"""FastAPI application entry point for Night Watch.
+
+Run with:
+    uvicorn app.main:app --host 0.0.0.0 --port 8000
+"""
+
+from __future__ import annotations
 
 from app.api import app
 

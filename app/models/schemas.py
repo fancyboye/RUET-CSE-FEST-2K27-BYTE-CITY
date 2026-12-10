@@ -261,3 +261,240 @@ class FactResolverProtocol(Protocol):
 
     def get(self, keyword: str) -> Any:
         ...
+
+
+# ---------------------------------------------------------------------------
+# Member 3: API, Validation, and Banking Schemas (Additive — Backwards Compatible)
+# ---------------------------------------------------------------------------
+
+from enum import Enum
+from typing import Dict, List
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class EventType(str, Enum):
+    ANALYST_VERDICT = "ANALYST_VERDICT"
+    BENEFICIARY_ADD = "BENEFICIARY_ADD"
+    BILL_PAY = "BILL_PAY"
+    CARD_TXN = "CARD_TXN"
+    DEVICE_CHANGE = "DEVICE_CHANGE"
+    LOGIN = "LOGIN"
+    MFS_CASHOUT = "MFS_CASHOUT"
+    PASSWORD_RESET = "PASSWORD_RESET"
+    REMITTANCE_IN = "REMITTANCE_IN"
+    RULES_UPDATE = "RULES_UPDATE"
+    SALARY_CREDIT = "SALARY_CREDIT"
+    SESSION_END = "SESSION_END"
+    SESSION_START = "SESSION_START"
+    SIM_SWAP = "SIM_SWAP"
+    TRANSFER = "TRANSFER"
+
+
+VALID_EVENT_TYPES = EVENT_TYPES
+MONEY_EVENT_TYPES = MONEY_TYPES
+
+
+class Rail(str, Enum):
+    NPSB = "NPSB"
+    BEFTN = "BEFTN"
+    RTGS = "RTGS"
+    INTERNAL = "INTERNAL"
+
+
+VALID_RAILS: frozenset[str] = frozenset(r.value for r in Rail)
+
+
+class EntryMode(str, Enum):
+    ONLINE = "ONLINE"
+    POS = "POS"
+
+
+VALID_ENTRY_MODES: frozenset[str] = frozenset(m.value for m in EntryMode)
+
+
+class Verdict(str, Enum):
+    FRAUD = "FRAUD"
+    LEGIT = "LEGIT"
+
+
+VALID_VERDICTS: frozenset[str] = frozenset(v.value for v in Verdict)
+
+
+class CustomerSegment(str, Enum):
+    STUDENT = "STUDENT"
+    SALARIED = "SALARIED"
+    BUSINESS = "BUSINESS"
+    ELDERLY = "ELDERLY"
+    EXPAT_FAMILY = "EXPAT_FAMILY"
+    GENERAL = "GENERAL"
+
+
+VALID_CUSTOMER_SEGMENTS: frozenset[str] = frozenset(s.value for s in CustomerSegment)
+
+
+class AgeBand(str, Enum):
+    AGE_18_25 = "18-25"
+    AGE_26_35 = "26-35"
+    AGE_36_45 = "36-45"
+    AGE_46_59 = "46-59"
+    AGE_60_PLUS = "60+"
+
+
+VALID_AGE_BANDS: frozenset[str] = frozenset(a.value for a in AgeBand)
+
+
+class Decision(str, Enum):
+    APPROVE = "APPROVE"
+    HOLD = "HOLD"
+    DECLINE = "DECLINE"
+    ACK = "ACK"
+
+
+class ReasonCode(str, Enum):
+    ACCOUNT_TAKEOVER = "ACCOUNT_TAKEOVER"
+    MULE_ACTIVITY = "MULE_ACTIVITY"
+    SOCIAL_ENGINEERING_SCAM = "SOCIAL_ENGINEERING_SCAM"
+    CARD_TESTING = "CARD_TESTING"
+    DORMANT_REACTIVATION = "DORMANT_REACTIVATION"
+    NONE = "NONE"
+    ACCOUNT_FROZEN = "ACCOUNT_FROZEN"
+    INSUFFICIENT_FUNDS = "INSUFFICIENT_FUNDS"
+    HOLD_CAPACITY_EXCEEDED = "HOLD_CAPACITY_EXCEEDED"
+
+
+class ErrorCode(str, Enum):
+    MALFORMED_JSON = "MALFORMED_JSON"
+    MISSING_FIELD = "MISSING_FIELD"
+    INVALID_FIELD = "INVALID_FIELD"
+    UNKNOWN_TYPE = "UNKNOWN_TYPE"
+    UNKNOWN_SESSION = "UNKNOWN_SESSION"
+    UNKNOWN_ACCOUNT = "UNKNOWN_ACCOUNT"
+    PAYLOAD_MISMATCH = "PAYLOAD_MISMATCH"
+    STALE_SEQ = "STALE_SEQ"
+    COMPILATION_FAILED = "COMPILATION_FAILED"
+
+
+class HoldStatus(str, Enum):
+    OPEN = "OPEN"
+    RELEASED = "RELEASED"
+    CAPTURED = "CAPTURED"
+
+
+class CustomerSchema(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    id: str
+    segment: CustomerSegment
+    age_band: AgeBand
+    account_age_days: int
+    last_active_days: int
+    avg_monthly_out: int
+    home_geo: str
+
+
+class CounterpartySchema(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    account_id: str
+    bank: str
+    name: str
+    first_seen: Optional[str]
+
+
+class BeneficiarySchema(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    account_id: str
+    bank: str
+    name: str
+
+
+class MerchantSchema(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    id: str
+    category: str
+    country: str
+
+
+class AccountConfigSchema(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    account_id: str
+    customer_id: str
+    balance: int
+
+
+class SessionConfigSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    night_start: str
+    night_end: str
+    hold_capacity_per_hour: int
+    gap_timeout_ms: int
+    accounts: List[AccountConfigSchema]
+    rules: Dict[str, Any]
+
+
+class EventEnvelopeSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    session_id: str
+    seq: int
+    type: str
+    ts: str
+    received_at: str
+
+
+class AnalystVerdictSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    ref_seq: int
+    verdict: Verdict
+
+
+class AccountStateSchema(BaseModel):
+    account_id: str
+    customer_id: str
+    opening_balance: int
+    balance: int
+    reserved: int = 0
+
+    @property
+    def available_balance(self) -> int:
+        return self.balance - self.reserved
+
+
+class HoldRecordSchema(BaseModel):
+    seq: int
+    account_id: str
+    amount: int
+    event_type: str
+    event: Dict[str, Any]
+    rail: Optional[str] = None
+    counterparty_account_id: Optional[str] = None
+    is_internal: bool = False
+    status: HoldStatus = HoldStatus.OPEN
+    created_at: str
+    resolved_at: Optional[str] = None
+    resolution: Optional[str] = None
+
+
+class DecisionResponseSchema(BaseModel):
+    decision: str
+    reason_codes: List[str]
+    matched_rules: List[str]
+    actions: List[Dict[str, str]]
+    balance_after: Optional[int] = None
+    facts: Optional[Dict[str, Any]] = None
+    explanation: Optional[str] = None
+
+
+class ErrorResponseSchema(BaseModel):
+    error: str
+
+
+class HealthResponseSchema(BaseModel):
+    status: str = "ok"
+
