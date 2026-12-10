@@ -58,6 +58,7 @@ router = APIRouter()
 
 _TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+06:00$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_THREAD_LIMITER = anyio.CapacityLimiter(256)
 
 
 # ---------------------------------------------------------------------------
@@ -771,7 +772,11 @@ async def decide_event(request: Request) -> JSONResponse:
     except APIValidationError as exc:
         return build_error_response(exc.status_code, exc.error_code)
 
-    status_code, body = await anyio.to_thread.run_sync(_receive_with_pipeline, event)
+    status_code, body = await anyio.to_thread.run_sync(
+        _receive_with_pipeline,
+        event,
+        limiter=_THREAD_LIMITER,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 
