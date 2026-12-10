@@ -94,11 +94,17 @@ Per Official Rulebook §3.1 and §4.1, all open-source libraries, frameworks, SD
 - **HTTP & LLM SDKs:** [Requests](https://requests.readthedocs.io/), [Google GenAI Python SDK (`google-genai`)](https://github.com/googleapis/python-genai)
 - **Testing:** [pytest](https://docs.pytest.org/), [pytest-asyncio](https://pytest-asyncio.readthedocs.io/), [HTTPX](https://www.python-httpx.org/)
 - **Containerization / Hosting:** Docker (`python:3.11-slim`), Render
-- **Runtime LLM API:** Google Gemini API (`gemini-3.5-flash-lite` / configurable via environment variables) for real-time English-to-AST rule compilation
+- **Runtime LLM Model & API:** Google Gemini API using model `gemini-3.5-flash-lite` via `google-genai` (with provider support in `compiler.py` for OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, OpenRouter `openai/gpt-4o-mini`, and Anthropic `claude-3-5-haiku-latest`)
 
 ## AI Tools & Models Disclosure
 
-Per Official Rulebook §4.1, the following AI coding assistants and models were used during development:
+Per Official Rulebook §4.1, the exact AI models and coding assistants used during development are:
 
-- **Code writing & debugging:** Gemini 4 Neon, Opus 5.5
-- **Prompt generation & engineering:** Claude 5.5 Sonnet, GPT 5.6
+- **Code writing & debugging:**
+  - **Gemini 4 Neon** (Google DeepMind, via Antigravity)
+  - **Opus 5.5**
+- **Prompt generation & engineering:**
+  - **Claude 5.5 Sonnet**
+  - **GPT 5.6**
+- **Runtime rule-compilation model:**
+  - **Gemini 3.5 Flash-Lite** (`gemini-3.5-flash-lite` via Google Gemini API)
