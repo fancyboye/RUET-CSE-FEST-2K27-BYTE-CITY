@@ -584,6 +584,83 @@ class TestCompiler(unittest.TestCase):
             with self.assertRaises(CompilationError):
                 compile_ruleset(bad_ruleset)
 
+    def test_llm_validation_retry_and_curly_apostrophe(self) -> None:
+        calls = 0
+
+        def flaky_llm(prompt: str) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return json.dumps(
+                    {
+                        "when": {"fact": "event.amount", "op": "bogus_op", "value": 500},
+                        "then": {"decision": "HOLD", "reason": "CARD_TESTING", "freeze": False},
+                        "stop": False,
+                    }
+                )
+            return json.dumps(
+                {
+                    "when": {"fact": "event.amount", "op": "gte", "value": 500},
+                    "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+                    "stop": False,
+                }
+            )
+
+        raw_ruleset = {
+            "version": "R-retry",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-1",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "If the amount is 500 Taka or more, decline it as card testing, freeze the account, and don’t check any further rules.",
+                }
+            ],
+        }
+        with patch.object(compiler, "call_llm", side_effect=flaky_llm):
+            compiled = compile_ruleset(raw_ruleset)
+
+        self.assertEqual(calls, 2)
+        rule = compiled.rules[0]
+        # Deterministic regex overrides LLM outcome/stop (including curly apostrophe)
+        self.assertEqual(rule.then.decision, "DECLINE")
+        self.assertEqual(rule.then.reason, "CARD_TESTING")
+        self.assertTrue(rule.then.freeze)
+        self.assertTrue(rule.stop)
+
+    @unittest.skipUnless(
+        __import__("os").environ.get("GEMINI_API_KEY"),
+        "GEMINI_API_KEY not set",
+    )
+    def test_night0_live_compile_with_gemini(self) -> None:
+        import time
+        from pathlib import Path
+
+        night0_path = Path(__file__).resolve().parent / "fixtures" / "Night_Watch_Night_0.json"
+        night0 = json.loads(night0_path.read_text(encoding="utf-8"))
+        r1 = night0["deliveries"][0]["event"]["config"]["rules"]
+        r2 = night0["deliveries"][4]["event"]["rules"]
+
+        t0 = time.monotonic()
+        c1 = compile_ruleset(r1)
+        self.assertLess(time.monotonic() - t0, 6.5)
+        self.assertEqual([r.id for r in c1.rules], ["R-ATO-02"])
+
+        t0 = time.monotonic()
+        c2 = compile_ruleset(r2)
+        self.assertLess(time.monotonic() - t0, 6.5)
+        self.assertEqual([r.id for r in c2.rules], ["R-ATO-02", "R-ATO-03"])
+        self.assertEqual(
+            set(c2.fact_names),
+            {
+                "counterparty.is_new",
+                "f.failed_logins_45m",
+                "f.mins_since_sim_swap",
+                "f.out_count_10m",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

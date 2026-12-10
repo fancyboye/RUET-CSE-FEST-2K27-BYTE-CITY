@@ -22,12 +22,6 @@ from typing import Any, Mapping, Optional
 
 import requests
 
-from app.event_processor.features import (
-    ALL_KNOWN_KEYWORDS,
-    BUILTIN_FACT_KEYWORDS,
-    EVENT_FIELD_KEYWORDS,
-    FEATURE_SPECS,
-)
 from app.models.schemas import (
     ALLOWED_OPERATORS,
     DECISIONS,
@@ -39,6 +33,13 @@ from app.models.schemas import (
     collect_ruleset_fact_names,
 )
 from app.rule_engine.operators import is_strict_int, json_scalar_type
+
+
+def _get_known_keywords() -> frozenset[str]:
+    """Lazily import ALL_KNOWN_KEYWORDS to avoid circular import with app.event_processor."""
+    from app.event_processor.features import ALL_KNOWN_KEYWORDS
+
+    return ALL_KNOWN_KEYWORDS
 
 DEFAULT_BUDGET_SECONDS = 5.0
 MAX_NESTING_DEPTH = 5
@@ -61,10 +62,20 @@ def _text_hash(text: str) -> str:
 # JSON Schema & System Prompt (full Keyword Table + Rule Language §1.7)
 # ---------------------------------------------------------------------------
 
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+_VALUE_SCALAR_SCHEMA: dict[str, Any] = {
+    "anyOf": [
+        {"type": "string"},
+        {"type": "integer"},
+        {"type": "boolean"},
+    ]
+}
+
 RULE_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "when": {"type": "object"},
+        "when": {"$ref": "#/$defs/condition"},
         "then": {
             "type": "object",
             "properties": {
@@ -77,6 +88,50 @@ RULE_JSON_SCHEMA: dict[str, Any] = {
         "stop": {"type": "boolean"},
     },
     "required": ["when", "then", "stop"],
+    "$defs": {
+        "condition": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "fact": {"type": "string"},
+                        "op": {"type": "string", "enum": list(ALLOWED_OPERATORS)},
+                        "value": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "integer"},
+                                {"type": "boolean"},
+                                {"type": "null"},
+                                {"type": "array", "items": _VALUE_SCALAR_SCHEMA},
+                            ]
+                        },
+                    },
+                    "required": ["fact", "op", "value"],
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "all": {"type": "array", "items": {"$ref": "#/$defs/condition"}},
+                    },
+                    "required": ["all"],
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "any": {"type": "array", "items": {"$ref": "#/$defs/condition"}},
+                    },
+                    "required": ["any"],
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "not": {"$ref": "#/$defs/condition"},
+                    },
+                    "required": ["not"],
+                },
+            ]
+        }
+    },
 }
 
 
@@ -268,33 +323,38 @@ def call_llm(
     Raises RuntimeError if credentials are missing or the HTTP call fails.
     """
     provider = os.environ.get("LLM_PROVIDER", "").strip().lower()
-    model = os.environ.get("LLM_MODEL", "").strip()
-    api_key = os.environ.get("LLM_API_KEY", "").strip()
+    model = (os.environ.get("LLM_MODEL") or os.environ.get("GEMINI_MODEL") or "").strip()
+    api_key = (os.environ.get("LLM_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip()
     base_url = os.environ.get("LLM_BASE_URL", "").strip()
 
     if not api_key:
-        raise RuntimeError("LLM_API_KEY is not set")
+        raise RuntimeError("LLM_API_KEY / GEMINI_API_KEY is not set")
     if not provider:
-        provider = "openai"
+        provider = "gemini" if os.environ.get("GEMINI_API_KEY") else "openai"
 
     if provider in ("gemini", "google"):
-        model_name = model or "gemini-2.5-flash"
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={api_key}"
-        )
-        body: dict[str, Any] = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0,
-                "responseMimeType": "application/json",
-            },
+        from google import genai
+
+        model_name = model or DEFAULT_GEMINI_MODEL
+        client = genai.Client(api_key=api_key)
+        response_format: dict[str, Any] = {
+            "type": "text",
+            "mime_type": "application/json",
         }
-        resp = requests.post(url, json=body, timeout=timeout)
-        resp.raise_for_status()
-        data = resp.json()
-        return str(data["candidates"][0]["content"]["parts"][0]["text"])
+        if json_schema is not None:
+            response_format["schema"] = json_schema
+        interaction = client.interactions.create(
+            model=model_name,
+            input=prompt,
+            system_instruction=system_prompt,
+            generation_config={"temperature": 0},
+            response_format=response_format,
+            store=False,
+            timeout=timeout,
+        )
+        if not interaction.output_text:
+            raise RuntimeError("Gemini returned empty output_text")
+        return str(interaction.output_text)
 
     if provider == "anthropic":
         model_name = model or "claude-3-5-haiku-latest"
@@ -414,7 +474,7 @@ def validate_condition(node: Any, depth: int = 0) -> dict[str, Any]:
         op = node.get("op")
         if not isinstance(fact, str) or not fact:
             raise ValueError("Leaf 'fact' must be a non-empty string")
-        if fact not in ALL_KNOWN_KEYWORDS:
+        if fact not in _get_known_keywords():
             # Allow undefined facts/windows ONLY when properly namespaced
             # (they resolve to None in FactResolver per Rule Language §1.6 item 5).
             if not (
@@ -540,8 +600,8 @@ _RAIL_MAP: dict[str, str] = {
 
 def _parse_outcome_and_stop(text: str) -> tuple[dict[str, Any], bool]:
     low = text.lower()
-    # Stop flag (always said per §1.7)
-    if re.search(r"\b(?:don't|do not)\s+check\s+any\s+further\s+rules\b", low):
+    # Stop flag (always said per §1.7, supports straight and curly apostrophes)
+    if re.search(r"\b(?:don['’]t|do not)\s+check\s+any\s+further\s+rules\b", low):
         stop = True
     elif re.search(r"\bkeep\s+checking\s+the\s+rest\b", low):
         stop = False
@@ -888,8 +948,20 @@ def fallback_parse_rule(text: str) -> dict[str, Any]:
 # Rule & Ruleset Compiler
 # ---------------------------------------------------------------------------
 
+def _apply_regex_outcome_overrides(text: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Cross-check LLM outcome/stop against deterministic §1.7 regexes and prefer regex."""
+    try:
+        then_regex, stop_regex = _parse_outcome_and_stop(text)
+    except ValueError:
+        return payload
+    merged = dict(payload)
+    merged["then"] = then_regex
+    merged["stop"] = stop_regex
+    return merged
+
+
 def _compile_single_rule_text(text: str) -> dict[str, Any]:
-    """Compile a single rule text via cache -> LLM -> deterministic fallback."""
+    """Compile a single rule text via cache -> LLM (with 1x validation retry) -> deterministic fallback."""
     key = _text_hash(text)
     with _CACHE_LOCK:
         cached = _RULE_CACHE.get(key)
@@ -897,15 +969,25 @@ def _compile_single_rule_text(text: str) -> dict[str, Any]:
             return cached
 
     llm_error: Optional[Exception] = None
-    try:
-        raw = call_llm(f"Compile this Night Watch rule into JSON:\n\n{text}")
-        payload = _extract_json_object(raw)
-        validated = validate_compiled_payload(payload)
-        with _CACHE_LOCK:
-            _RULE_CACHE[key] = validated
-        return validated
-    except Exception as exc:  # noqa: BLE001 - fall back deterministically
-        llm_error = exc
+    prompt = f"Compile this Night Watch rule into JSON:\n\n{text}"
+    for attempt in range(2):
+        try:
+            call_prompt = (
+                prompt
+                if attempt == 0
+                else f"{prompt}\n\nPrevious attempt failed validation: {llm_error}\nFix and return valid JSON."
+            )
+            raw = call_llm(call_prompt)
+            payload = _extract_json_object(raw)
+            payload = _apply_regex_outcome_overrides(text, payload)
+            validated = validate_compiled_payload(payload)
+            with _CACHE_LOCK:
+                _RULE_CACHE[key] = validated
+            return validated
+        except Exception as exc:  # noqa: BLE001 - retry once then fall back deterministically
+            llm_error = exc
+            if isinstance(exc, RuntimeError) and "is not set" in str(exc):
+                break
 
     try:
         validated = fallback_parse_rule(text)
