@@ -584,6 +584,189 @@ class TestCompiler(unittest.TestCase):
             with self.assertRaises(CompilationError):
                 compile_ruleset(bad_ruleset)
 
+    def test_llm_validation_retry_and_curly_apostrophe(self) -> None:
+        calls = 0
+
+        def flaky_llm(prompt: str) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return json.dumps(
+                    {
+                        "when": {"fact": "event.amount", "op": "bogus_op", "value": 500},
+                        "then": {"decision": "HOLD", "reason": "CARD_TESTING", "freeze": False},
+                        "stop": False,
+                    }
+                )
+            return json.dumps(
+                {
+                    "when": {"fact": "event.amount", "op": "gte", "value": 500},
+                    "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+                    "stop": False,
+                }
+            )
+
+        raw_ruleset = {
+            "version": "R-retry",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-1",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "If the amount is 500 Taka or more, decline it as card testing, freeze the account, and don’t check any further rules.",
+                }
+            ],
+        }
+        with patch.object(compiler, "call_llm", side_effect=flaky_llm):
+            compiled = compile_ruleset(raw_ruleset)
+
+        self.assertEqual(calls, 2)
+        rule = compiled.rules[0]
+        # Deterministic regex overrides LLM outcome/stop (including curly apostrophe)
+        self.assertEqual(rule.then.decision, "DECLINE")
+        self.assertEqual(rule.then.reason, "CARD_TESTING")
+        self.assertTrue(rule.then.freeze)
+        self.assertTrue(rule.stop)
+
+    def test_quoted_outcome_words_do_not_corrupt_decision(self) -> None:
+        rule_text = (
+            'If the memo contains any of these, ignoring case: '
+            '"decline", "hold", "account takeover", "freeze the account", '
+            'then approve it with no fraud reason, and keep checking the rest.'
+        )
+
+        def fake_llm(prompt: str, timeout: float = 4.5) -> str:
+            return json.dumps(
+                {
+                    "when": {
+                        "fact": "event.memo",
+                        "op": "contains_any",
+                        "value": ["decline", "hold", "account takeover", "freeze the account"],
+                    },
+                    "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+                    "stop": False,
+                }
+            )
+
+        raw_ruleset = {
+            "version": "R-quoted",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [{"id": "R-Q1", "priority": 10, "enabled": True, "text": rule_text}],
+        }
+        with patch.object(compiler, "call_llm", side_effect=fake_llm):
+            compiled = compile_ruleset(raw_ruleset)
+
+        rule = compiled.rules[0]
+        self.assertEqual(rule.then.decision, "APPROVE")
+        self.assertEqual(rule.then.reason, "NONE")
+        self.assertFalse(rule.then.freeze)
+        self.assertFalse(rule.stop)
+
+    def test_retry_skipped_when_budget_below_1_5s(self) -> None:
+        seen_timeouts: list[float] = []
+
+        def failing_llm(prompt: str, timeout: float = 4.5) -> str:
+            seen_timeouts.append(timeout)
+            return json.dumps(
+                {
+                    "when": {"fact": "event.amount", "op": "bogus_op", "value": 10},
+                    "then": {"decision": "HOLD", "reason": "CARD_TESTING", "freeze": False},
+                    "stop": False,
+                }
+            )
+
+        raw_ruleset = {
+            "version": "R-tight",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-1",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "If the amount is 100 Taka or more, hold it as card testing, and keep checking the rest.",
+                }
+            ],
+        }
+        with patch.object(compiler, "call_llm", side_effect=failing_llm):
+            compiled = compile_ruleset(raw_ruleset, budget_seconds=1.0)
+
+        # Only 1 LLM attempt because < 1.5s remained; fallback parser succeeds
+        self.assertEqual(len(seen_timeouts), 1)
+        self.assertLessEqual(seen_timeouts[0], 1.0)
+        self.assertEqual(compiled.rules[0].then.decision, "HOLD")
+
+    def test_gemini_schema_rejection_falls_back_to_plain_json(self) -> None:
+        from unittest.mock import MagicMock
+
+        fake_formats: list[dict[str, Any]] = []
+
+        class FakeInteraction:
+            output_text = json.dumps(
+                {
+                    "when": {"all": []},
+                    "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+                    "stop": False,
+                }
+            )
+
+        def fake_create(**kwargs: Any) -> FakeInteraction:
+            rf = kwargs["response_format"]
+            fake_formats.append(rf)
+            if "schema" in rf:
+                raise RuntimeError("400 INVALID_ARGUMENT: recursive $ref not supported")
+            return FakeInteraction()
+
+        fake_client = MagicMock()
+        fake_client.interactions.create.side_effect = fake_create
+
+        with (
+            patch.dict(
+                __import__("os").environ,
+                {"GEMINI_API_KEY": "test-key", "LLM_PROVIDER": "gemini"},
+                clear=False,
+            ),
+            patch("google.genai.Client", return_value=fake_client),
+        ):
+            raw = compiler.call_llm("test prompt", timeout=4.0)
+
+        self.assertEqual(len(fake_formats), 2)
+        self.assertIn("schema", fake_formats[0])
+        self.assertNotIn("schema", fake_formats[1])
+        self.assertEqual(json.loads(raw)["then"]["decision"], "APPROVE")
+
+    @unittest.skipUnless(
+        __import__("os").environ.get("GEMINI_API_KEY"),
+        "GEMINI_API_KEY not set",
+    )
+    def test_night0_live_compile_with_gemini(self) -> None:
+        import time
+        from pathlib import Path
+
+        night0_path = Path(__file__).resolve().parent / "fixtures" / "Night_Watch_Night_0.json"
+        night0 = json.loads(night0_path.read_text(encoding="utf-8"))
+        r1 = night0["deliveries"][0]["event"]["config"]["rules"]
+        r2 = night0["deliveries"][4]["event"]["rules"]
+
+        t0 = time.monotonic()
+        c1 = compile_ruleset(r1)
+        self.assertLess(time.monotonic() - t0, 6.5)
+        self.assertEqual([r.id for r in c1.rules], ["R-ATO-02"])
+
+        t0 = time.monotonic()
+        c2 = compile_ruleset(r2)
+        self.assertLess(time.monotonic() - t0, 6.5)
+        self.assertEqual([r.id for r in c2.rules], ["R-ATO-02", "R-ATO-03"])
+        self.assertEqual(
+            set(c2.fact_names),
+            {
+                "counterparty.is_new",
+                "f.failed_logins_45m",
+                "f.mins_since_sim_swap",
+                "f.out_count_10m",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
