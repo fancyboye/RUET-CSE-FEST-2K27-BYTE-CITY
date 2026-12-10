@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from app.models.interfaces import (
+from app.models.schemas import (
     CompiledRule,
     CompiledRuleset,
     EvalResult,

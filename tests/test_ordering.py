@@ -26,7 +26,7 @@ from app.event_processor.ordering import (
     reset_ordering_state,
     store_event_response,
 )
-from app.event_processor.processor import (
+from app.event_processor.history import (
     add_event_to_history,
     classify_event,
     clear_session_history,

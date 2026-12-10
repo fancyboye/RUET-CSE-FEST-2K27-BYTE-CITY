@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from app.models.interfaces import (
+from app.models.schemas import (
     MONEY_OUT_TYPES,
     is_strict_int,
     json_scalar_type,
@@ -852,7 +852,7 @@ def _resolve_history(
         return history
     session_id = event.get("session_id")
     if isinstance(session_id, str) and session_id:
-        from app.event_processor.processor import get_event_history
+        from app.event_processor.history import get_event_history
 
         return get_event_history(session_id)
     return ()
@@ -1298,7 +1298,7 @@ def calculate_all_features(
 
 def get_required_facts(ruleset: Any) -> list[str]:
     """Extract all unique non-'event.' fact/feature keywords read by enabled rules."""
-    from app.models.interfaces import CompiledRuleset, collect_ruleset_fact_names
+    from app.models.schemas import CompiledRuleset, collect_ruleset_fact_names
 
     if isinstance(ruleset, CompiledRuleset):
         return list(ruleset.fact_names)

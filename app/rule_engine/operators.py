@@ -5,7 +5,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Any, Callable
 
-from app.models.interfaces import is_strict_int, json_scalar_type, strict_equal
+from app.models.schemas import is_strict_int, json_scalar_type, strict_equal
 
 
 def _nfc_lower(text: str) -> str:

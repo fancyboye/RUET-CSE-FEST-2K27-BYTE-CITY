@@ -7,7 +7,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from app.models.interfaces import (
+from app.models.schemas import (
     CompilationError,
     CompiledRule,
     CompiledRuleset,
