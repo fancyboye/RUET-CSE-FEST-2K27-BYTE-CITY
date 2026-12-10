@@ -2,6 +2,8 @@
 
 Real-time fraud rule engine and banking ledger API for **Mission 01 — Night Watch** (Online Preliminary Round).
 
+Link: https://ruet-cse-fest-2k27-byte-city.onrender.com/
+
 ## Overview
 
 Night Watch exposes `GET /health` and `POST /decide` to process concurrent, out-of-order, and duplicate banking event streams per isolated `session_id`:
