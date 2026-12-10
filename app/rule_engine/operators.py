@@ -5,32 +5,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Any, Callable
 
-
-def is_strict_int(value: Any) -> bool:
-    """Return True iff value is an integer and NOT a boolean."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def json_scalar_type(value: Any) -> str | None:
-    """Return the strict JSON scalar type tag ('bool', 'int', 'str'), or None if missing/non-scalar."""
-    if isinstance(value, bool):
-        return "bool"
-    if isinstance(value, int):
-        return "int"
-    if isinstance(value, str):
-        return "str"
-    return None
-
-
-def strict_equal(a: Any, b: Any) -> bool:
-    """Strict JSON scalar equality: same JSON type (bool != int) and exact value match."""
-    ta = json_scalar_type(a)
-    if ta is None:
-        return False
-    tb = json_scalar_type(b)
-    if ta != tb:
-        return False
-    return a == b
+from app.models.interfaces import is_strict_int, json_scalar_type, strict_equal
 
 
 def _nfc_lower(text: str) -> str:

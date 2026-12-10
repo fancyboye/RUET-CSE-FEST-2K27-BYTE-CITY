@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 from app.models.interfaces import (
+    CompilationError,
     CompiledRule,
     CompiledRuleset,
     RuleOutcome,
+)
+from app.rule_engine import compiler
+from app.rule_engine.compiler import (
+    clear_cache,
+    compile_ruleset,
+    fallback_parse_rule,
+    validate_compiled_payload,
+    validate_condition,
 )
 from app.rule_engine.evaluator import combine_matches, eval_condition, evaluate
 from app.rule_engine.operators import apply_operator
@@ -352,6 +363,226 @@ class TestEvaluator(unittest.TestCase):
         res = evaluate(ruleset, DictResolver({}))
         self.assertEqual(res.decision, "HOLD")
         self.assertFalse(res.freeze_requested)
+
+
+class TestCompiler(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_cache()
+
+    def tearDown(self) -> None:
+        clear_cache()
+
+    def test_fallback_parses_r1_and_r2_examples_from_spec(self) -> None:
+        r_ato_02_r1 = (
+            "If the customer's SIM was swapped 60 minutes ago or less, and it's a transfer "
+            "to a payee they have never paid before, and on top of both of those either the "
+            "amount is 50000 Taka or more or the account has already sent 1 or more outgoing "
+            "payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 "
+            "minutes before this one, then decline it as an account takeover, freeze the "
+            "account, and don't check any further rules."
+        )
+        r_ato_02_r2 = (
+            "Decline it as an account takeover and freeze the account when three things come "
+            "together: the customer's latest SIM swap was 60 minutes ago or less, it's a "
+            "transfer to a payee this customer has never paid before, and either the amount "
+            "is at least 50000 Taka or this account already made at least 1 outgoing payment "
+            "(a transfer, MFS cash-out, card payment or bill payment) in the 10 minutes before "
+            "this one. Once that matches, don't check any further rules."
+        )
+        r_ato_03_r2 = (
+            "If the customer has failed to log in 2 or more times in the 45 minutes before "
+            "this event, and their SIM was swapped 60 minutes ago or less, hold it for the "
+            "analysts as an account takeover, and keep checking the rest."
+        )
+
+        expected_ato_02 = {
+            "when": {
+                "all": [
+                    {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
+                    {"fact": "counterparty.is_new", "op": "eq", "value": True},
+                    {
+                        "any": [
+                            {"fact": "event.amount", "op": "gte", "value": 50000},
+                            {"fact": "f.out_count_10m", "op": "gte", "value": 1},
+                        ]
+                    },
+                ]
+            },
+            "then": {
+                "decision": "DECLINE",
+                "reason": "ACCOUNT_TAKEOVER",
+                "freeze": True,
+            },
+            "stop": True,
+        }
+        expected_ato_03 = {
+            "when": {
+                "all": [
+                    {"fact": "f.failed_logins_45m", "op": "gte", "value": 2},
+                    {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
+                ]
+            },
+            "then": {
+                "decision": "HOLD",
+                "reason": "ACCOUNT_TAKEOVER",
+                "freeze": False,
+            },
+            "stop": False,
+        }
+
+        self.assertEqual(fallback_parse_rule(r_ato_02_r1), expected_ato_02)
+        self.assertEqual(fallback_parse_rule(r_ato_02_r2), expected_ato_02)
+        self.assertEqual(fallback_parse_rule(r_ato_03_r2), expected_ato_03)
+
+    def test_compile_ruleset_uses_llm_caches_skips_disabled_and_sorts(self) -> None:
+        calls: list[str] = []
+
+        def fake_llm(prompt: str) -> str:
+            calls.append(prompt)
+            if "failed to log in" in prompt:
+                return json.dumps(
+                    {
+                        "when": {
+                            "fact": "f.failed_logins_45m",
+                            "op": "gte",
+                            "value": 2,
+                        },
+                        "then": {
+                            "decision": "HOLD",
+                            "reason": "ACCOUNT_TAKEOVER",
+                            "freeze": False,
+                        },
+                        "stop": False,
+                    }
+                )
+            return json.dumps(
+                {
+                    "when": {
+                        "all": [
+                            {"fact": "event.amount", "op": "gte", "value": 50000},
+                            {"fact": "f.out_count_10m", "op": "gte", "value": 1},
+                        ]
+                    },
+                    "then": {
+                        "decision": "DECLINE",
+                        "reason": "MULE_ACTIVITY",
+                        "freeze": True,
+                    },
+                    "stop": True,
+                }
+            )
+
+        raw_ruleset = {
+            "version": "R-test",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-20",
+                    "priority": 20,
+                    "enabled": True,
+                    "text": "If the customer has failed to log in 2 or more times in the 45 minutes before this event, hold it as an account takeover, and keep checking the rest.",
+                },
+                {
+                    "id": "R-10",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "If the amount is 50000 Taka or more, and the account has sent 1 or more outgoing payments in the 10 minutes before this one, decline it as mule activity, freeze the account, and don't check any further rules.",
+                },
+                {
+                    "id": "R-disabled",
+                    "priority": 1,
+                    "enabled": False,
+                    "text": "This disabled rule should never be compiled or called.",
+                },
+            ],
+        }
+
+        with patch.object(compiler, "call_llm", side_effect=fake_llm):
+            compiled1 = compile_ruleset(raw_ruleset)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual([r.id for r in compiled1.rules], ["R-10", "R-20"])
+            # fact_names excludes event.amount and disabled rules
+            self.assertEqual(
+                compiled1.fact_names,
+                ["f.out_count_10m", "f.failed_logins_45m"],
+            )
+
+            # Second compile with same texts must hit cache (0 additional LLM calls)
+            compiled2 = compile_ruleset(raw_ruleset)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual([r.id for r in compiled2.rules], ["R-10", "R-20"])
+
+    def test_unknown_concept_compiles_to_missing_fact_and_does_not_raise(self) -> None:
+        raw_ruleset = {
+            "version": "R-unk",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-U1",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "If the customer's risk score is 80 or more, hold it as an account takeover, and keep checking the rest.",
+                }
+            ],
+        }
+        with patch.object(compiler, "call_llm", side_effect=RuntimeError("no key")):
+            compiled = compile_ruleset(raw_ruleset)
+        self.assertEqual(len(compiled.rules), 1)
+        leaf = compiled.rules[0].when
+        self.assertTrue(leaf["fact"].startswith("unknown."))
+        self.assertEqual(leaf["op"], "gte")
+        self.assertEqual(leaf["value"], 80)
+
+    def test_validator_rejects_bad_operator_type_keyword_and_deep_nesting(self) -> None:
+        # Bad operator
+        with self.assertRaises(ValueError):
+            validate_condition({"fact": "event.amount", "op": "regex", "value": ".*"})
+        # Bool for gt (strict int required)
+        with self.assertRaises(ValueError):
+            validate_condition({"fact": "event.amount", "op": "gt", "value": True})
+        # Non-list for in
+        with self.assertRaises(ValueError):
+            validate_condition({"fact": "event.rail", "op": "in", "value": "NPSB"})
+        # Non-string element for contains_any
+        with self.assertRaises(ValueError):
+            validate_condition({"fact": "event.memo", "op": "contains_any", "value": [123]})
+        # Bare malformed fact keyword
+        with self.assertRaises(ValueError):
+            validate_condition({"fact": "amount", "op": "gte", "value": 100})
+        # Nesting depth 5 allowed, depth 6 rejected
+        node: dict[str, Any] = {"fact": "event.amount", "op": "gte", "value": 1}
+        for _ in range(5):
+            node = {"not": node}
+        validate_condition(node)  # depth 5 -> OK
+        with self.assertRaises(ValueError):
+            validate_condition({"not": node})  # depth 6 -> rejected
+
+        # Invalid decision
+        with self.assertRaises(ValueError):
+            validate_compiled_payload(
+                {
+                    "when": {"all": []},
+                    "then": {"decision": "BLOCK", "reason": "NONE", "freeze": False},
+                    "stop": True,
+                }
+            )
+
+    def test_compilation_error_when_both_llm_and_fallback_fail(self) -> None:
+        bad_ruleset = {
+            "version": "R-bad",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-bad-1",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "gibberish without any valid rule structure",
+                }
+            ],
+        }
+        with patch.object(compiler, "call_llm", side_effect=RuntimeError("boom")):
+            with self.assertRaises(CompilationError):
+                compile_ruleset(bad_ruleset)
 
 
 if __name__ == "__main__":
