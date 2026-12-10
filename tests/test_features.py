@@ -513,5 +513,123 @@ class TestFeatureWindowsAndAggregations(unittest.TestCase):
         self.assertEqual(len(FEATURE_SPECS), 49)
 
 
+class TestCoordinatedWrapperFunctions(unittest.TestCase):
+    def test_all_section_cde_functions_callable_and_consistent(self) -> None:
+        from app.event_processor import features as fmod
+        from app.event_processor.processor import add_event_to_history, clear_session_history
+
+        clear_session_history()
+        ev = _night0_seq6_event()
+        sim = {
+            "session_id": "S-014",
+            "seq": 2,
+            "type": "SIM_SWAP",
+            "ts": "2026-12-10T23:05:00+06:00",
+            "customer": _customer(),
+        }
+        fail1 = {
+            "session_id": "S-014",
+            "seq": 3,
+            "type": "LOGIN",
+            "ts": "2026-12-10T23:06:00+06:00",
+            "customer": _customer(),
+            "device_id": "D-ff02",
+            "success": False,
+        }
+        fail2 = {
+            "session_id": "S-014",
+            "seq": 4,
+            "type": "LOGIN",
+            "ts": "2026-12-10T23:07:00+06:00",
+            "customer": _customer(),
+            "device_id": "D-ff02",
+            "success": False,
+        }
+        add_event_to_history(sim)
+        add_event_to_history(fail1)
+        add_event_to_history(fail2)
+
+        try:
+            # Section C single-arg calls pull session history automatically
+            self.assertEqual(fmod.calculate_mins_since_sim_swap(ev), 15)
+            self.assertEqual(fmod.calculate_failed_logins(ev, 45), 2)
+            self.assertIsNone(fmod.calculate_failed_logins(ev, 10))  # undefined window -> None
+            self.assertEqual(fmod.calculate_out_count(ev, 10), 0)
+            self.assertIsNone(fmod.calculate_out_count(ev, 45))  # undefined window -> None
+            self.assertEqual(fmod.calculate_out_sum(ev, 30), 0)
+            self.assertIsNone(fmod.calculate_out_sum(ev, 10))  # undefined window -> None
+            self.assertIsNone(fmod.calculate_tr_max_60m(ev))
+
+            # Verify every single Section C function exists
+            section_c_names = [
+                "calculate_agents_90m", "calculate_bills_20m", "calculate_card_30m",
+                "calculate_card_cnt_5m", "calculate_card_count_10m", "calculate_card_max_120m",
+                "calculate_card_max_30m", "calculate_card_txn_15m", "calculate_cash_count_60m",
+                "calculate_cash_max_45m", "calculate_cashouts_10m", "calculate_cp_senders_30m",
+                "calculate_cust_amt_60m", "calculate_dev_big_60m", "calculate_dev_fail_30m",
+                "calculate_dev_people_60m", "calculate_devices_60m", "calculate_failed_25m",
+                "calculate_failed_logins", "calculate_last_memo", "calculate_last_out_memo",
+                "calculate_last_reset_method", "calculate_mins_since_device_change",
+                "calculate_mins_since_fail", "calculate_mins_since_login",
+                "calculate_mins_since_out", "calculate_mins_since_reset",
+                "calculate_mins_since_sim_swap", "calculate_new_device",
+                "calculate_out_cnt_60m", "calculate_out_count", "calculate_out_new_sum_90m",
+                "calculate_out_sum_30m_inc", "calculate_out_sum", "calculate_payers_60m",
+                "calculate_senders_15m", "calculate_senders_to_cp_60m",
+                "calculate_small_card_10m", "calculate_tr_max_60m",
+            ]
+            for fn_name in section_c_names:
+                self.assertTrue(callable(getattr(fmod, fn_name, None)), f"Missing {fn_name}")
+
+            # Section D built-in wrappers
+            state = SessionStateSnapshot(balances={"A-113": 80000})
+            self.assertEqual(fmod.calculate_account_balance(ev, state=state), 80000)
+            self.assertEqual(fmod.calculate_txn_hour(ev), 23)
+            self.assertIs(fmod.calculate_geo_is_home(ev), False)
+            self.assertEqual(fmod.calculate_amount_pct_of_monthly_avg(ev), 50)
+            self.assertIs(fmod.calculate_counterparty_is_new(ev), True)
+            self.assertIsNone(fmod.calculate_first_seen_days(ev))
+            self.assertIs(fmod.check_counterparty_confirmed_fraud(ev), False)
+            self.assertIsNone(fmod.calculate_mins_since_beneficiary_add(ev))
+
+            # Section E general helpers
+            self.assertEqual(fmod.get_event_field(ev, "event.customer.segment"), "SALARIED")
+            self.assertEqual(fmod.get_event_field(ev, "amount"), 15000)
+            builtins = fmod.calculate_builtin_facts(ev, state=state)
+            self.assertEqual(len(builtins), 8)
+            self.assertEqual(builtins["account.balance"], 80000)
+
+            r2 = make_hand_compiled_r2()
+            req = fmod.get_required_facts(r2)
+            self.assertEqual(
+                req,
+                ["f.mins_since_sim_swap", "counterparty.is_new", "f.out_count_10m", "f.failed_logins_45m"],
+            )
+            facts = fmod.calculate_facts(ev, r2)
+            self.assertEqual(
+                facts,
+                {
+                    "f.mins_since_sim_swap": 15,
+                    "counterparty.is_new": True,
+                    "f.out_count_10m": 0,
+                    "f.failed_logins_45m": 2,
+                },
+            )
+            self.assertEqual(
+                fmod.calculate_all_features(ev, ["f.mins_since_sim_swap"]),
+                {"f.mins_since_sim_swap": 15},
+            )
+
+            hist = [sim, fail1, fail2]
+            self.assertEqual(len(fmod.get_events_in_time_window(hist, ev, 15)), 3)
+            self.assertEqual(fmod.get_latest_matching_event(hist, ev, "LOGIN")["seq"], 4)
+            self.assertEqual(fmod.count_matching_events(hist, ev, {"type": "LOGIN"}), 2)
+            self.assertEqual(fmod.sum_matching_amounts(hist, ev), 0)
+            self.assertIsNone(fmod.get_maximum_amount(hist, ev))
+            self.assertEqual(fmod.count_distinct_values(hist, ev, "device_id"), 1)
+        finally:
+            clear_session_history()
+
+
 if __name__ == "__main__":
     unittest.main()
