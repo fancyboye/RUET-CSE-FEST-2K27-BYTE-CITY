@@ -1,0 +1,358 @@
+"""Tests for operators, evaluator, and (later) compiler."""
+
+from __future__ import annotations
+
+import unittest
+from typing import Any
+
+from app.models.interfaces import (
+    CompiledRule,
+    CompiledRuleset,
+    RuleOutcome,
+)
+from app.rule_engine.evaluator import combine_matches, eval_condition, evaluate
+from app.rule_engine.operators import apply_operator
+
+
+class DictResolver:
+    """Simple FactResolverProtocol stub for unit-testing the evaluator."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+
+    def get(self, keyword: str) -> Any:
+        return self._data.get(keyword)
+
+
+def make_hand_compiled_r2() -> CompiledRuleset:
+    """Hand-compiled R-ATO-02 and R-ATO-03 from Rule Language §1.7."""
+    return CompiledRuleset.from_dict(
+        {
+            "version": "R-2",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [
+                {
+                    "id": "R-ATO-02",
+                    "priority": 10,
+                    "enabled": True,
+                    "when": {
+                        "all": [
+                            {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
+                            {"fact": "counterparty.is_new", "op": "eq", "value": True},
+                            {
+                                "any": [
+                                    {"fact": "event.amount", "op": "gte", "value": 50000},
+                                    {"fact": "f.out_count_10m", "op": "gte", "value": 1},
+                                ]
+                            },
+                        ]
+                    },
+                    "then": {
+                        "decision": "DECLINE",
+                        "reason": "ACCOUNT_TAKEOVER",
+                        "freeze": True,
+                    },
+                    "stop": True,
+                },
+                {
+                    "id": "R-ATO-03",
+                    "priority": 20,
+                    "enabled": True,
+                    "when": {
+                        "all": [
+                            {"fact": "f.failed_logins_45m", "op": "gte", "value": 2},
+                            {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
+                        ]
+                    },
+                    "then": {
+                        "decision": "HOLD",
+                        "reason": "ACCOUNT_TAKEOVER",
+                    },
+                    "stop": False,
+                },
+            ],
+        }
+    )
+
+
+class TestOperators(unittest.TestCase):
+    def test_missing_fact_false_for_all_except_is_missing(self) -> None:
+        for op, val in [
+            ("eq", 1),
+            ("eq", None),
+            ("neq", 1),
+            ("neq", None),
+            ("gt", 0),
+            ("gte", 0),
+            ("lt", 0),
+            ("lte", 0),
+            ("in", [1, 2]),
+            ("in", []),
+            ("not_in", [1, 2]),
+            ("not_in", []),
+            ("contains_any", ["abc"]),
+            ("contains_any", [""]),
+        ]:
+            with self.subTest(op=op, val=val):
+                self.assertFalse(apply_operator(op, None, val))
+
+        self.assertTrue(apply_operator("is_missing", None, None))
+        self.assertTrue(apply_operator("is_missing", None, "ignored"))
+
+    def test_not_flips_missing_and_type_mismatch_to_true(self) -> None:
+        resolver = DictResolver({"counterparty.is_new": True})
+        # Missing fact -> leaf is False -> not(...) is True
+        self.assertTrue(
+            eval_condition(
+                {"not": {"fact": "f.mins_since_sim_swap", "op": "neq", "value": 10}},
+                resolver,
+            )
+        )
+        # Type mismatch (bool vs int) -> leaf is False -> not(...) is True
+        self.assertTrue(
+            eval_condition(
+                {"not": {"fact": "counterparty.is_new", "op": "eq", "value": 1}},
+                resolver,
+            )
+        )
+
+    def test_strict_types_booleans_are_not_numbers(self) -> None:
+        self.assertFalse(apply_operator("eq", True, 1))
+        self.assertFalse(apply_operator("eq", False, 0))
+        self.assertFalse(apply_operator("eq", 1, True))
+        self.assertFalse(apply_operator("neq", True, 1))
+        self.assertFalse(apply_operator("neq", True, 2))
+        self.assertFalse(apply_operator("gt", True, 0))
+        self.assertFalse(apply_operator("gte", True, 1))
+        self.assertFalse(apply_operator("lt", False, 1))
+        self.assertFalse(apply_operator("lte", False, 0))
+        self.assertFalse(apply_operator("gt", 2, True))
+        self.assertTrue(apply_operator("eq", True, True))
+        self.assertTrue(apply_operator("neq", True, False))
+
+    def test_string_equality_exact(self) -> None:
+        self.assertTrue(apply_operator("eq", "Cash", "Cash"))
+        self.assertFalse(apply_operator("eq", "Cash", "cash"))
+        self.assertFalse(apply_operator("eq", "Cash ", "Cash"))
+        self.assertTrue(apply_operator("neq", "Cash", "cash"))
+        # Empty string is present
+        self.assertFalse(apply_operator("is_missing", "", None))
+        self.assertTrue(apply_operator("eq", "", ""))
+
+    def test_large_integers_exceeding_32_bits(self) -> None:
+        big1 = 10_000_000_000_000
+        big2 = 10_000_000_000_001
+        self.assertTrue(apply_operator("lt", big1, big2))
+        self.assertTrue(apply_operator("lte", big1, big1))
+        self.assertTrue(apply_operator("gt", big2, big1))
+        self.assertTrue(apply_operator("gte", big2, big2))
+        self.assertTrue(apply_operator("eq", big1, 10_000_000_000_000))
+
+    def test_in_and_not_in_strict_types_and_empty_array(self) -> None:
+        self.assertFalse(apply_operator("in", True, [1, "true"]))
+        self.assertTrue(apply_operator("not_in", True, [1, "true"]))
+        self.assertFalse(apply_operator("in", 1, [True, "1"]))
+        self.assertTrue(apply_operator("not_in", 1, [True, "1"]))
+        self.assertTrue(apply_operator("in", "BD", ["BD", "US"]))
+        self.assertFalse(apply_operator("not_in", "BD", ["BD", "US"]))
+        self.assertFalse(apply_operator("in", "BD", []))
+        self.assertTrue(apply_operator("not_in", "BD", []))
+        self.assertFalse(apply_operator("not_in", None, []))
+
+    def test_contains_any_nfc_case_and_empty(self) -> None:
+        # Case-insensitive substring
+        self.assertTrue(apply_operator("contains_any", "Invest Bonus", ["BONUS", "gift"]))
+        self.assertFalse(apply_operator("contains_any", "salary", ["bonus", "gift"]))
+        # Empty list is always False
+        self.assertFalse(apply_operator("contains_any", "anything", []))
+        # Empty-string element matches any present string (including "")
+        self.assertTrue(apply_operator("contains_any", "anything", [""]))
+        self.assertTrue(apply_operator("contains_any", "", [""]))
+        # Non-string fact is False even with [""]
+        self.assertFalse(apply_operator("contains_any", 123, [""]))
+        self.assertFalse(apply_operator("contains_any", True, [""]))
+        self.assertFalse(apply_operator("contains_any", None, [""]))
+        # Unicode NFC normalization: NFD "Cafe\u0301" vs NFC "caf\u00e9"
+        nfd = "Cafe\u0301 Dhaka"
+        nfc = "CAF\u00c9"
+        self.assertTrue(apply_operator("contains_any", nfd, [nfc]))
+        # Bangla decomposed vs composed (ড়: U+09A1 + U+09BC vs U+09DC)
+        self.assertTrue(
+            apply_operator("contains_any", "বা\u09a1\u09bcি ভাড়া", ["বা\u09dcি"])
+        )
+
+
+class TestEvaluator(unittest.TestCase):
+    def test_empty_all_and_any(self) -> None:
+        resolver = DictResolver({})
+        self.assertTrue(eval_condition({"all": []}, resolver))
+        self.assertFalse(eval_condition({"any": []}, resolver))
+
+    def test_hand_compiled_r2_night0_seq6_matches_r_ato_03(self) -> None:
+        ruleset = make_hand_compiled_r2()
+        # Night 0 seq 6 facts: amount=15000, mins_since_sim_swap=15,
+        # counterparty.is_new=True, out_count_10m=0, failed_logins_45m=2
+        resolver = DictResolver(
+            {
+                "event.amount": 15000,
+                "f.mins_since_sim_swap": 15,
+                "counterparty.is_new": True,
+                "f.out_count_10m": 0,
+                "f.failed_logins_45m": 2,
+            }
+        )
+        res = evaluate(ruleset, resolver)
+        self.assertEqual(res.decision, "HOLD")
+        self.assertEqual(res.reason_codes, ["ACCOUNT_TAKEOVER"])
+        self.assertEqual(res.matched_rules, ["R-ATO-03"])
+        self.assertFalse(res.freeze_requested)
+        # event.amount must NOT appear in facts; all 4 non-event facts must appear
+        self.assertEqual(
+            res.facts,
+            {
+                "f.mins_since_sim_swap": 15,
+                "counterparty.is_new": True,
+                "f.out_count_10m": 0,
+                "f.failed_logins_45m": 2,
+            },
+        )
+
+    def test_hand_compiled_r2_stop_rule_halts_and_requests_freeze(self) -> None:
+        ruleset = make_hand_compiled_r2()
+        resolver = DictResolver(
+            {
+                "event.amount": 50000,
+                "f.mins_since_sim_swap": 60,
+                "counterparty.is_new": True,
+                "f.out_count_10m": 0,
+                "f.failed_logins_45m": 3,
+            }
+        )
+        res = evaluate(ruleset, resolver)
+        self.assertEqual(res.decision, "DECLINE")
+        self.assertEqual(res.reason_codes, ["ACCOUNT_TAKEOVER"])
+        # R-ATO-02 has stop=True, so R-ATO-03 must NOT be evaluated/matched
+        self.assertEqual(res.matched_rules, ["R-ATO-02"])
+        self.assertTrue(res.freeze_requested)
+        # Facts must still include f.failed_logins_45m from enabled R-ATO-03
+        self.assertIn("f.failed_logins_45m", res.facts)
+        self.assertEqual(res.facts["f.failed_logins_45m"], 3)
+
+    def test_default_when_no_rule_matches(self) -> None:
+        ruleset = make_hand_compiled_r2()
+        resolver = DictResolver(
+            {
+                "event.amount": 5000,
+                "f.mins_since_sim_swap": None,
+                "counterparty.is_new": False,
+                "f.out_count_10m": 0,
+                "f.failed_logins_45m": 0,
+            }
+        )
+        res = evaluate(ruleset, resolver)
+        self.assertEqual(res.decision, "APPROVE")
+        self.assertEqual(res.reason_codes, ["NONE"])
+        self.assertEqual(res.matched_rules, [])
+        self.assertFalse(res.freeze_requested)
+        self.assertIsNone(res.facts["f.mins_since_sim_swap"])
+
+    def test_priority_and_codepoint_id_order_and_disabled_skipped(self) -> None:
+        ruleset = CompiledRuleset.from_dict(
+            {
+                "version": "T-1",
+                "default": {"decision": "APPROVE", "reason": "NONE"},
+                "rules": [
+                    {
+                        "id": "R-b",
+                        "priority": 10,
+                        "enabled": True,
+                        "when": {"all": []},
+                        "then": {"decision": "HOLD", "reason": "MULE_ACTIVITY"},
+                        "stop": False,
+                    },
+                    {
+                        "id": "R-A",
+                        "priority": 10,
+                        "enabled": True,
+                        "when": {"all": []},
+                        "then": {"decision": "HOLD", "reason": "CARD_TESTING"},
+                        "stop": False,
+                    },
+                    {
+                        "id": "R-disabled",
+                        "priority": 1,
+                        "enabled": False,
+                        "when": {
+                            "fact": "f.out_count_10m",
+                            "op": "gte",
+                            "value": 0,
+                        },
+                        "then": {
+                            "decision": "DECLINE",
+                            "reason": "ACCOUNT_TAKEOVER",
+                            "freeze": True,
+                        },
+                        "stop": True,
+                    },
+                ],
+            }
+        )
+        res = evaluate(ruleset, DictResolver({"f.out_count_10m": 5}))
+        # 'R-A' < 'R-b' in ASCII/Unicode code-point order
+        self.assertEqual(res.matched_rules, ["R-A", "R-b"])
+        self.assertEqual(res.decision, "HOLD")
+        self.assertEqual(res.reason_codes, ["CARD_TESTING", "MULE_ACTIVITY"])
+        self.assertFalse(res.freeze_requested)
+        # Disabled rule's fact must NOT be in facts
+        self.assertEqual(res.facts, {})
+
+    def test_combine_matches_severity_and_dedup(self) -> None:
+        r_approve = CompiledRule(
+            id="R-1",
+            priority=1,
+            when={"all": []},
+            then=RuleOutcome("APPROVE", "NONE", freeze=False),
+            stop=False,
+        )
+        r_hold = CompiledRule(
+            id="R-2",
+            priority=2,
+            when={"all": []},
+            then=RuleOutcome("HOLD", "MULE_ACTIVITY", freeze=False),
+            stop=False,
+        )
+        r_decline = CompiledRule(
+            id="R-3",
+            priority=3,
+            when={"all": []},
+            then=RuleOutcome("DECLINE", "MULE_ACTIVITY", freeze=True),
+            stop=False,
+        )
+        decision, reasons = combine_matches(
+            [r_approve, r_hold, r_decline],
+            RuleOutcome("APPROVE", "NONE"),
+        )
+        self.assertEqual(decision, "DECLINE")
+        self.assertEqual(reasons, ["MULE_ACTIVITY"])
+
+    def test_freeze_only_on_decline(self) -> None:
+        ruleset = CompiledRuleset(
+            version="F-1",
+            default=RuleOutcome("APPROVE", "NONE"),
+            rules=[
+                CompiledRule(
+                    id="R-hold",
+                    priority=10,
+                    when={"all": []},
+                    then=RuleOutcome("HOLD", "ACCOUNT_TAKEOVER", freeze=True),
+                    stop=False,
+                )
+            ],
+        )
+        res = evaluate(ruleset, DictResolver({}))
+        self.assertEqual(res.decision, "HOLD")
+        self.assertFalse(res.freeze_requested)
+
+
+if __name__ == "__main__":
+    unittest.main()
