@@ -57,15 +57,20 @@ def combine_matches(
 ) -> tuple[str, list[str]]:
     """Combine multiple matched rules into the final (decision, reason_codes).
 
-    TODO(SPEC-VERIFY): TEMPORARY GUESS — NOT CONFIRMED BY ORIGINAL PDF.
-    The converted docs/ markdown omitted the exact multi-match combination paragraph
-    from Problem Statement §10.2 / Rule Language §1.2.
-    Current temporary behavior:
+    SPEC NOTE (verified against original PDFs):
+    Neither Night_Watch_Problem_Statement.pdf (§10.2, p. 13) nor
+    Night_Watch_Rule_Language.pdf (§1.2, p. 4) explicitly states a conflict-
+    resolution formula when multiple non-stop rules match with different decisions.
+    Clues confirmed in the PDFs:
+      - Problem Statement §8.2 (p. 11): reason_codes comes from matched rules,
+        "Order matters", and ["NONE"] when nothing to report.
+      - Problem Statement §10.2 step 6 (p. 13): "The final decision is DECLINE and
+        any matched DECLINE rule has freeze: true".
+    Isolated policy used here:
       - If no rule matched: return (default.decision, [default.reason]).
       - Decision: most severe decision among matched rules wins (DECLINE > HOLD > APPROVE).
       - reason_codes: reasons of matched rules in evaluation order without duplicates;
         if any non-'NONE' fraud reason is present, 'NONE' is omitted; otherwise ['NONE'].
-    Update this function as soon as the original PDF text is verified.
     """
     if not matched:
         return default.decision, [default.reason]

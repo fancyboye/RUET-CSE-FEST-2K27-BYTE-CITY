@@ -519,10 +519,16 @@ def _build_feature_specs() -> dict[str, FeatureSpec]:
             empty_value=0,
             predicate=_pred_amount_lte_100,
         ),
-        # TODO(PDF-VERIFY): One row after f.small_card_10m was truncated in the
-        # markdown conversion of Night_Watch_Rule_Language.pdf (a 60-minute
-        # TRANSFER feature with include_current=False and empty_value=None).
-        # Add its exact FeatureSpec once verified from the original PDF.
+        FeatureSpec(
+            name="f.tr_max_60m",
+            event_types=frozenset({"TRANSFER"}),
+            key_field="account_id",
+            agg="max",
+            target_field="amount",
+            window_minutes=60,
+            include_current=False,
+            empty_value=None,
+        ),
     ]
     return {spec.name: spec for spec in specs}
 

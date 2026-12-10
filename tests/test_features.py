@@ -9,6 +9,7 @@ from typing import Any
 
 from app.event_processor.features import FEATURE_SPECS, FactResolver
 from app.models.interfaces import SessionStateSnapshot
+from app.rule_engine.compiler import clear_cache, compile_ruleset
 from app.rule_engine.evaluator import evaluate
 from tests.test_rules import make_hand_compiled_r2
 
@@ -118,33 +119,46 @@ class TestNight0Seq6(unittest.TestCase):
             },
         )
 
-    def test_night0_fixture_if_present(self) -> None:
+    def test_night0_fixture_end_to_end(self) -> None:
         fixture = Path("tests/fixtures/Night_Watch_Night_0.json")
-        if not fixture.exists():
-            self.skipTest("Night_Watch_Night_0.json not yet placed in tests/fixtures/")
+        self.assertTrue(fixture.exists(), "Night_Watch_Night_0.json fixture missing")
         data = json.loads(fixture.read_text(encoding="utf-8"))
         deliveries = data["deliveries"]
-        # Collect events in seq order up to seq 6
+
+        # Sort valid events by seq (reordering the ooo wave [4, 3] -> 3, 4)
         events_by_seq: dict[int, dict[str, Any]] = {}
-        expected_seq6 = None
+        expected_by_seq: dict[int, dict[str, Any]] = {}
         for d in deliveries:
             ev = d["event"]
-            seq = ev.get("seq")
-            if seq is not None and seq not in events_by_seq and d["status"] == 200:
-                events_by_seq[seq] = ev
-                if seq == 6:
-                    expected_seq6 = d["body"]
-        self.assertIn(6, events_by_seq)
+            seq = ev["seq"]
+            events_by_seq[seq] = ev
+            expected_by_seq[seq] = d["body"]
+
+        # Compile R-1 (seq 1 SESSION_START) and R-2 (seq 5 RULES_UPDATE)
+        clear_cache()
+        compiled_r1 = compile_ruleset(events_by_seq[1]["config"]["rules"])
+        self.assertEqual([r.id for r in compiled_r1.rules], ["R-ATO-02"])
+
+        compiled_r2 = compile_ruleset(events_by_seq[5]["rules"])
+        self.assertEqual([r.id for r in compiled_r2.rules], ["R-ATO-02", "R-ATO-03"])
+
+        # Replay history before seq 6 in seq order (1..5)
         history = [events_by_seq[s] for s in sorted(events_by_seq) if s < 6]
-        resolver = FactResolver(events_by_seq[6], history, state=None)
-        self.assertEqual(resolver.get("f.mins_since_sim_swap"), 15)
-        self.assertIs(resolver.get("counterparty.is_new"), True)
-        self.assertEqual(resolver.get("f.out_count_10m"), 0)
-        self.assertEqual(resolver.get("f.failed_logins_45m"), 2)
-        if expected_seq6 and "facts" in expected_seq6:
-            for k, v in expected_seq6["facts"].items():
-                if k != "account.balance":
-                    self.assertEqual(resolver.get(k), v, f"Mismatch on Night 0 seq 6 fact {k}")
+        balances = {
+            a["account_id"]: a["balance"]
+            for a in events_by_seq[1]["config"]["accounts"]
+        }
+        state = SessionStateSnapshot(balances=balances)
+
+        resolver = FactResolver(events_by_seq[6], history, state)
+        result = evaluate(compiled_r2, resolver)
+        expected_seq6 = expected_by_seq[6]
+
+        self.assertEqual(result.decision, expected_seq6["decision"])
+        self.assertEqual(result.reason_codes, expected_seq6["reason_codes"])
+        self.assertEqual(result.matched_rules, expected_seq6["matched_rules"])
+        self.assertFalse(result.freeze_requested)
+        self.assertEqual(result.facts, expected_seq6["facts"])
 
 
 class TestEventFieldsAndBuiltins(unittest.TestCase):
@@ -450,8 +464,53 @@ class TestFeatureWindowsAndAggregations(unittest.TestCase):
         # agents_90m: "AG-1", 1, True -> 3 distinct values (current event is TRANSFER, does not qualify)
         self.assertEqual(r.get("f.agents_90m"), 3)
 
-    def test_all_48_documented_features_present_in_spec_table(self) -> None:
-        self.assertEqual(len(FEATURE_SPECS), 48)
+    def test_tr_max_60m_recovered_from_pdf(self) -> None:
+        ev = _night0_seq6_event()  # ts = 23:20:00, account A-113, amount 15000
+        # Empty history -> Missing (None)
+        self.assertIsNone(FactResolver(ev, [], None).get("f.tr_max_60m"))
+
+        history = [
+            {
+                "seq": 1,
+                "type": "TRANSFER",
+                "ts": "2026-12-10T22:19:59+06:00",  # 1s before 60m window -> excluded
+                "account_id": "A-113",
+                "amount": 99999,
+            },
+            {
+                "seq": 2,
+                "type": "TRANSFER",
+                "ts": "2026-12-10T22:20:00+06:00",  # exact start of 60m window -> included
+                "account_id": "A-113",
+                "amount": 7000,
+            },
+            {
+                "seq": 3,
+                "type": "MFS_CASHOUT",  # not TRANSFER -> excluded
+                "ts": "2026-12-10T23:00:00+06:00",
+                "account_id": "A-113",
+                "amount": 50000,
+            },
+            {
+                "seq": 4,
+                "type": "TRANSFER",
+                "ts": "2026-12-10T23:05:00+06:00",
+                "account_id": "A-OTHER",  # different account -> excluded
+                "amount": 80000,
+            },
+            {
+                "seq": 5,
+                "type": "TRANSFER",
+                "ts": "2026-12-10T23:10:00+06:00",
+                "account_id": "A-113",
+                "amount": 12000,
+            },
+        ]
+        # Current event (15000) does NOT count -> max of earlier qualifying transfers is 12000
+        self.assertEqual(FactResolver(ev, history, None).get("f.tr_max_60m"), 12000)
+
+    def test_all_49_documented_features_present_in_spec_table(self) -> None:
+        self.assertEqual(len(FEATURE_SPECS), 49)
 
 
 if __name__ == "__main__":

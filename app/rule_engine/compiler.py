@@ -236,6 +236,7 @@ NEVER substitute a different window or invent a keyword.
 - f.out_new_sum_90m: sum event.amount over earlier TRANSFER of same account_id with counterparty.first_seen missing/null in 90m (excl current)
 - f.out_sum_15m, f.out_sum_30m, f.out_sum_60m, f.out_sum_90m: sum event.amount over earlier outgoing payments of same account_id in 15/30/60/90m (excl current)
 - f.out_sum_30m_inc: sum event.amount over outgoing payments of same account_id in 30m (includes current)
+- f.tr_max_60m: max event.amount among earlier TRANSFER of same account_id in 60m (excl current; missing if none)
 
 ## Examples
 Rule text:
@@ -728,6 +729,12 @@ def _parse_atomic_clause(clause: str) -> dict[str, Any]:
             return {"fact": fact, "op": "is_missing", "value": None}
         if "contains any" in low:
             return {"fact": fact, "op": "contains_any", "value": _parse_quoted_strings(c)}
+
+    # Largest earlier transfer amount in 60 minutes (f.tr_max_60m)
+    if "largest" in low and "transfer" in low and "60 minutes" in low and "same account" in low:
+        cmp = _parse_int_comparison(c)
+        if cmp:
+            return {"fact": "f.tr_max_60m", "op": cmp[0], "value": cmp[1]}
 
     # Amount comparison
     if re.search(r"\bamount\b", low):
