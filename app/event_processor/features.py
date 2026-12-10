@@ -835,3 +835,673 @@ class FactResolver:
             return (self._cur_ts - latest_ts) // timedelta(minutes=1)
 
         return None
+
+
+# ---------------------------------------------------------------------------
+# Group-leader coordinated function API (Sections C, D, E)
+# Thin wrappers around FactResolver & FEATURE_SPECS — zero duplicated logic.
+# When `history` is omitted (None), automatically pulls the session's history
+# from app.event_processor.processor.get_event_history(session_id).
+# ---------------------------------------------------------------------------
+
+def _resolve_history(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]],
+) -> Sequence[Mapping[str, Any]]:
+    if history is not None:
+        return history
+    session_id = event.get("session_id")
+    if isinstance(session_id, str) and session_id:
+        from app.event_processor.processor import get_event_history
+
+        return get_event_history(session_id)
+    return ()
+
+
+def _calc_keyword(
+    keyword: str,
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return FactResolver(event, _resolve_history(event, history), state).get(keyword)
+
+
+# ---- Section C: Feature calculation (all 49 f.* keywords) ----
+
+def calculate_agents_90m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.agents_90m", event, history, state)
+
+
+def calculate_bills_20m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.bills_20m", event, history, state)
+
+
+def calculate_card_30m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.card_30m", event, history, state)
+
+
+def calculate_card_cnt_5m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.card_cnt_5m", event, history, state)
+
+
+def calculate_card_count_10m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.card_count_10m", event, history, state)
+
+
+def calculate_card_max_120m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.card_max_120m", event, history, state)
+
+
+def calculate_card_max_30m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.card_max_30m", event, history, state)
+
+
+def calculate_card_txn_15m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.card_txn_15m", event, history, state)
+
+
+def calculate_cash_count_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.cash_count_60m", event, history, state)
+
+
+def calculate_cash_max_45m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.cash_max_45m", event, history, state)
+
+
+def calculate_cashouts_10m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.cashouts_10m", event, history, state)
+
+
+def calculate_cp_senders_30m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.cp_senders_30m", event, history, state)
+
+
+def calculate_cust_amt_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.cust_amt_60m", event, history, state)
+
+
+def calculate_dev_big_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.dev_big_60m", event, history, state)
+
+
+def calculate_dev_fail_30m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.dev_fail_30m", event, history, state)
+
+
+def calculate_dev_people_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.dev_people_60m", event, history, state)
+
+
+def calculate_devices_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.devices_60m", event, history, state)
+
+
+def calculate_failed_25m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.failed_25m", event, history, state)
+
+
+def calculate_failed_logins(
+    event: Mapping[str, Any],
+    window: int,
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    """f.failed_logins_{N}m — defined ONLY for N in (20, 30, 45, 60); other windows -> None."""
+    if not is_strict_int(window) or window not in (20, 30, 45, 60):
+        return None
+    return _calc_keyword(f"f.failed_logins_{window}m", event, history, state)
+
+
+def calculate_last_memo(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.last_memo", event, history, state)
+
+
+def calculate_last_out_memo(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.last_out_memo", event, history, state)
+
+
+def calculate_last_reset_method(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.last_reset_method", event, history, state)
+
+
+def calculate_mins_since_device_change(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.mins_since_device_change", event, history, state)
+
+
+def calculate_mins_since_fail(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.mins_since_fail", event, history, state)
+
+
+def calculate_mins_since_login(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.mins_since_login", event, history, state)
+
+
+def calculate_mins_since_out(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.mins_since_out", event, history, state)
+
+
+def calculate_mins_since_reset(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.mins_since_reset", event, history, state)
+
+
+def calculate_mins_since_sim_swap(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.mins_since_sim_swap", event, history, state)
+
+
+def calculate_new_device(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.new_device", event, history, state)
+
+
+def calculate_out_cnt_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.out_cnt_60m", event, history, state)
+
+
+def calculate_out_count(
+    event: Mapping[str, Any],
+    window: int,
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    """f.out_count_{N}m — defined ONLY for N in (10, 15, 20, 25, 30); other windows -> None."""
+    if not is_strict_int(window) or window not in (10, 15, 20, 25, 30):
+        return None
+    return _calc_keyword(f"f.out_count_{window}m", event, history, state)
+
+
+def calculate_out_new_sum_90m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.out_new_sum_90m", event, history, state)
+
+
+def calculate_out_sum_30m_inc(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.out_sum_30m_inc", event, history, state)
+
+
+def calculate_out_sum(
+    event: Mapping[str, Any],
+    window: int,
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    """f.out_sum_{N}m — defined ONLY for N in (15, 30, 60, 90); other windows -> None."""
+    if not is_strict_int(window) or window not in (15, 30, 60, 90):
+        return None
+    return _calc_keyword(f"f.out_sum_{window}m", event, history, state)
+
+
+def calculate_payers_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.payers_60m", event, history, state)
+
+
+def calculate_senders_15m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.senders_15m", event, history, state)
+
+
+def calculate_senders_to_cp_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.senders_to_cp_60m", event, history, state)
+
+
+def calculate_small_card_10m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.small_card_10m", event, history, state)
+
+
+def calculate_tr_max_60m(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("f.tr_max_60m", event, history, state)
+
+
+# ---- Section D: Built-in fact calculation ----
+
+def calculate_account_balance(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("account.balance", event, history, state)
+
+
+def calculate_txn_hour(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("txn.hour", event, history, state)
+
+
+def calculate_geo_is_home(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("txn.geo_is_home", event, history, state)
+
+
+def calculate_amount_pct_of_monthly_avg(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("txn.amount_pct_of_monthly_avg", event, history, state)
+
+
+def calculate_counterparty_is_new(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("counterparty.is_new", event, history, state)
+
+
+def calculate_first_seen_days(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("counterparty.first_seen_days", event, history, state)
+
+
+def check_counterparty_confirmed_fraud(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("counterparty.confirmed_fraud", event, history, state)
+
+
+def calculate_mins_since_beneficiary_add(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> Any:
+    return _calc_keyword("counterparty.mins_since_beneficiary_add", event, history, state)
+
+
+# ---- Section E: General fact & aggregation helpers ----
+
+def get_event_field(event: Mapping[str, Any], field_path: str) -> Any:
+    """Read a field from event using its dotted keyword path (with or without 'event.' prefix)."""
+    if not isinstance(field_path, str) or not field_path:
+        return None
+    if field_path.startswith("event."):
+        if field_path not in EVENT_FIELD_KEYWORDS:
+            return None
+        return get_nested(event, field_path[6:])
+    full = f"event.{field_path}"
+    if full not in EVENT_FIELD_KEYWORDS:
+        return None
+    return get_nested(event, field_path)
+
+
+def calculate_builtin_facts(
+    event: Mapping[str, Any],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> dict[str, Any]:
+    """Calculate all 8 built-in facts for an event."""
+    resolver = FactResolver(event, _resolve_history(event, history), state)
+    return {kw: resolver.get(kw) for kw in sorted(BUILTIN_FACT_KEYWORDS)}
+
+
+def calculate_all_features(
+    event: Mapping[str, Any],
+    required_features: Sequence[str],
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> dict[str, Any]:
+    """Calculate all requested fact/feature keywords for an event."""
+    resolver = FactResolver(event, _resolve_history(event, history), state)
+    return {kw: resolver.get(kw) for kw in required_features}
+
+
+def get_required_facts(ruleset: Any) -> list[str]:
+    """Extract all unique non-'event.' fact/feature keywords read by enabled rules."""
+    from app.models.interfaces import CompiledRuleset, collect_ruleset_fact_names
+
+    if isinstance(ruleset, CompiledRuleset):
+        return list(ruleset.fact_names)
+    if isinstance(ruleset, Mapping):
+        if "fact_names" in ruleset and isinstance(ruleset["fact_names"], list):
+            return list(ruleset["fact_names"])
+        compiled = CompiledRuleset.from_dict(ruleset)
+        return collect_ruleset_fact_names(compiled.rules)
+    return []
+
+
+def calculate_facts(
+    event: Mapping[str, Any],
+    active_ruleset: Any,
+    history: Optional[Sequence[Mapping[str, Any]]] = None,
+    state: Any = None,
+) -> dict[str, Any]:
+    """Produce all non-'event.' facts required by enabled rules in active_ruleset."""
+    required = get_required_facts(active_ruleset)
+    return calculate_all_features(event, required, history=history, state=state)
+
+
+def get_events_in_time_window(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    minutes: int,
+) -> list[Mapping[str, Any]]:
+    """Retrieve earlier events in history whose ts lies in [t - minutes, t] inclusive."""
+    cur_ts = parse_ts(event.get("ts"))
+    if cur_ts is None:
+        return []
+    cur_seq = event.get("seq")
+    window_start = cur_ts - timedelta(minutes=minutes)
+    out: list[Mapping[str, Any]] = []
+    for past in history:
+        if past is event:
+            continue
+        if cur_seq is not None and past.get("seq") == cur_seq:
+            continue
+        past_ts = parse_ts(past.get("ts"))
+        if past_ts is not None and window_start <= past_ts <= cur_ts:
+            out.append(past)
+    return out
+
+
+def _matches_filters(
+    candidate: Mapping[str, Any],
+    current_event: Mapping[str, Any],
+    filters: Any,
+) -> bool:
+    if filters is None:
+        return True
+    if callable(filters):
+        return bool(filters(candidate))
+    if isinstance(filters, Mapping):
+        for k, expected in filters.items():
+            if k == "event_types":
+                if candidate.get("type") not in expected:
+                    return False
+            elif k == "key_field":
+                cur_val = get_nested(current_event, expected)
+                if cur_val is None or not strict_equal(get_nested(candidate, expected), cur_val):
+                    return False
+            elif k == "predicate":
+                if callable(expected) and not expected(candidate):
+                    return False
+            elif k in ("window_minutes", "include_current"):
+                continue
+            else:
+                path = k[6:] if k.startswith("event.") else k
+                actual = get_nested(candidate, path)
+                if expected is None:
+                    if actual is not None:
+                        return False
+                elif callable(expected):
+                    if not expected(actual):
+                        return False
+                elif not strict_equal(actual, expected):
+                    return False
+        return True
+    return True
+
+
+def _filter_history_events(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    filters: Any = None,
+) -> list[Mapping[str, Any]]:
+    cur_ts = parse_ts(event.get("ts"))
+    cur_seq = event.get("seq")
+    window_minutes = (
+        filters.get("window_minutes") if isinstance(filters, Mapping) else None
+    )
+    include_current = bool(
+        filters.get("include_current", False) if isinstance(filters, Mapping) else False
+    )
+
+    if window_minutes is not None:
+        base: list[Mapping[str, Any]] = get_events_in_time_window(history, event, window_minutes)
+    else:
+        base = []
+        for past in history:
+            if past is event:
+                continue
+            if cur_seq is not None and past.get("seq") == cur_seq:
+                continue
+            if cur_ts is not None:
+                past_ts = parse_ts(past.get("ts"))
+                if past_ts is not None and past_ts > cur_ts:
+                    continue
+            base.append(past)
+
+    matched = [ev for ev in base if _matches_filters(ev, event, filters)]
+    if include_current and _matches_filters(event, event, filters):
+        matched.append(event)
+    return matched
+
+
+def get_latest_matching_event(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    event_type: Any,
+    filters: Any = None,
+) -> Optional[Mapping[str, Any]]:
+    """Find the latest earlier event in history matching event_type (str or collection) and optional filters."""
+    allowed_types = (
+        {event_type} if isinstance(event_type, str) else set(event_type)
+    )
+    cur_ts = parse_ts(event.get("ts"))
+    cur_seq = event.get("seq")
+    best_ev: Optional[Mapping[str, Any]] = None
+    best_key: Optional[tuple[datetime, int]] = None
+
+    for idx, past in enumerate(history):
+        if past is event:
+            continue
+        if cur_seq is not None and past.get("seq") == cur_seq:
+            continue
+        if past.get("type") not in allowed_types:
+            continue
+        past_ts = parse_ts(past.get("ts"))
+        if past_ts is None:
+            continue
+        if cur_ts is not None and past_ts > cur_ts:
+            continue
+        if not _matches_filters(past, event, filters):
+            continue
+        sort_key = (past_ts, idx)
+        if best_key is None or sort_key > best_key:
+            best_key = sort_key
+            best_ev = past
+    return best_ev
+
+
+def count_matching_events(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    filters: Any = None,
+) -> int:
+    """Count matching events in history."""
+    return len(_filter_history_events(history, event, filters))
+
+
+def sum_matching_amounts(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    filters: Any = None,
+) -> int:
+    """Sum integer event.amount across matching events (events without int amount skipped; 0 if none)."""
+    total = 0
+    for ev in _filter_history_events(history, event, filters):
+        amt = ev.get("amount")
+        if is_strict_int(amt):
+            total += amt
+    return total
+
+
+def get_maximum_amount(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    filters: Any = None,
+) -> Optional[int]:
+    """Find the maximum integer event.amount across matching events (None if none)."""
+    vals = [
+        amt
+        for ev in _filter_history_events(history, event, filters)
+        if is_strict_int(amt := ev.get("amount"))
+    ]
+    return max(vals) if vals else None
+
+
+def count_distinct_values(
+    history: Sequence[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    field: str,
+    filters: Any = None,
+) -> int:
+    """Count distinct non-null typed JSON scalar values of field across matching events."""
+    path = field[6:] if field.startswith("event.") else field
+    seen: set[tuple[str, Any]] = set()
+    for ev in _filter_history_events(history, event, filters):
+        val = get_nested(ev, path)
+        t = json_scalar_type(val)
+        if t is not None:
+            seen.add((t, val))
+    return len(seen)
