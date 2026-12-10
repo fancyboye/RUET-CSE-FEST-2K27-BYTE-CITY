@@ -728,7 +728,7 @@ class TestCompiler(unittest.TestCase):
             ),
             patch("google.genai.Client", return_value=fake_client),
         ):
-            raw = compiler.call_llm("test prompt", timeout=4.0)
+            raw = compiler.call_llm("test prompt", json_schema=compiler.RULE_JSON_SCHEMA, timeout=4.0)
 
         self.assertEqual(len(fake_formats), 2)
         self.assertIn("schema", fake_formats[0])

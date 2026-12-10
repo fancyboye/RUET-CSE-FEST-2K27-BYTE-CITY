@@ -22,6 +22,13 @@ from typing import Any, Mapping, Optional
 
 import requests
 
+try:
+    from dotenv import load_dotenv as _load_dotenv
+
+    _load_dotenv()
+except ImportError:
+    pass
+
 from app.models.schemas import (
     ALLOWED_OPERATORS,
     DECISIONS,
@@ -128,7 +135,6 @@ RULE_JSON_SCHEMA: dict[str, Any] = {
                     "properties": {
                         "not": {"$ref": "#/$defs/condition"},
                     },
-                    "required": ["not"],
                 },
             ]
         }
@@ -315,7 +321,7 @@ def call_llm(
     prompt: str,
     *,
     system_prompt: str = SYSTEM_PROMPT,
-    json_schema: Optional[dict[str, Any]] = RULE_JSON_SCHEMA,
+    json_schema: Optional[dict[str, Any]] = None,
     timeout: float = 4.5,
 ) -> str:
     """Call the configured LLM provider with temperature=0 and return the raw text response.
